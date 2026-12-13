@@ -1,0 +1,16 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {run,makePayload,parseResponse,estimateCost,validateRun,callModel} from '../core.mjs';
+const demo={provider:'demo',model:'demo'};
+const fake=async(t,s,p)=>({...t,text:s,usage:{input:100,output:50},ms:1});
+test('four roles, four calls and final output',async()=>{const r=await run({mode:'multi',prompt:'hello',targets:[demo]},fake);assert.equal(r.results.length,4);assert.equal(r.final.role,'Synthesizer');});
+test('arena candidates remain independent',async()=>{const r=await run({mode:'arena',prompt:'x',targets:[demo,demo]},fake);assert.equal(r.results.length,2);assert.equal(r.final,null);});
+test('auto selects chat for short single-target task',async()=>{assert.equal((await run({mode:'auto',prompt:'hi',targets:[demo]},fake)).mode,'chat');});
+test('rejects mixed demo/live and invalid model IDs',()=>{assert.throws(()=>validateRun({mode:'arena',prompt:'x',targets:[demo,{provider:'openai',model:'x'}]}));assert.throws(()=>validateRun({mode:'chat',prompt:'x',targets:[{provider:'gemini',model:'../../x'}]}));});
+test('rate estimates do not invent absent usage',()=>{assert.equal(estimateCost({input:1000000,output:500000},{input:2,output:4}),4);assert.equal(estimateCost({input:null,output:20},{input:2,output:4}),null);});
+test('secrets in headers only and endpoints fixed',()=>{for(const [provider,key] of [['openai','OPENAI_API_KEY'],['gemini','GEMINI_API_KEY'],['anthropic','ANTHROPIC_API_KEY'],['deepseek','DEEPSEEK_API_KEY']]){const p=makePayload({provider,model:'example'},'system','question',null,{[key]:'test-secret'});assert.ok(JSON.stringify(p.headers).includes('test-secret'));assert.ok(!JSON.stringify(p.body).includes('test-secret'));assert.ok(!p.url.includes('test-secret'));}});
+test('normalizes Gemini and Claude results',()=>{assert.equal(parseResponse('gemini',{candidates:[{content:{parts:[{text:'ok'}]}}]}).text,'ok');assert.equal(parseResponse('anthropic',{content:[{type:'text',text:'ok'}],usage:{input_tokens:5,output_tokens:4}}).usage.input,5);});
+test('mock mode never fetches',async()=>{const r=await callModel(demo,'role','q',null,{fetcher:()=>{throw Error('network called');}});assert.match(r.text,/DEMO/);});
+test('provider failures exposed without fabricated result',async()=>{const r=await run({mode:'multi',prompt:'x',targets:[demo]},async()=>{throw Error('failure');});assert.equal(r.final,null);assert.equal(r.results.length,2);assert.equal(r.results[0].error,'failure');});
+test('unsupported DeepSeek binary attachment rejected',()=>{assert.throws(()=>makePayload({provider:'deepseek',model:'x'},'s','q',{mime:'image/png',data:'AA=='},{DEEPSEEK_API_KEY:'test'}));});
+test('mocked HTTP adapter returns normalized OpenAI usage',async()=>{const r=await callModel({provider:'openai',model:'example'},'s','p',null,{env:{OPENAI_API_KEY:'test'},fetcher:async()=>({ok:true,json:async()=>({choices:[{message:{content:'answer'}}],usage:{prompt_tokens:2,completion_tokens:3}})})});assert.equal(r.text,'answer');assert.equal(r.usage.output,3);});

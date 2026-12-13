@@ -1,0 +1,22 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: node --check server.mjs
+      - run: node --check public/app.js
+      - run: |
+          node server.mjs > /tmp/ballas.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..20}; do curl -fsS http://127.0.0.1:8787/api/config && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8787/ > /dev/null
+          curl -fsS -X POST http://127.0.0.1:8787/api/run -H 'Content-Type: application/json' -d '{"mode":"multi","prompt":"smoke test","targets":[{"provider":"demo","model":"demo"}]}' | node -e "let s='';process.stdin.on('data',d=>s+=d);process.stdin.on('end',()=>{const r=JSON.parse(s);if(r.results?.length!==4||!r.final)process.exit(1)})"
